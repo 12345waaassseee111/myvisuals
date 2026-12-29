@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "myvisuals",
+  "version": "1.0",
+  "name": "My Visuals",
+  "environment": "client",
+  "entrypoints": { "client": ["my.visuals.Visuals"] },
+  "depends": { "minecraft": "1.16.5", "fabricloader": "*", "fabric": "*" }
+}
