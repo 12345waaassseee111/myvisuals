@@ -5,5 +5,6 @@
   "name": "My Visuals",
   "environment": "client",
   "entrypoints": { "client": ["my.visuals.Visuals"] },
+  "mixins": ["myvisuals.mixins.json"],
   "depends": { "minecraft": "1.16.5", "fabricloader": "*", "fabric": "*" }
 }

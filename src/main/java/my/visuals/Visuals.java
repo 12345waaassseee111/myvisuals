@@ -11,7 +11,11 @@ import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawableHelper;
 import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.widget.ButtonWidget;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.entity.effect.StatusEffectInstance;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.util.Hand;
 import net.minecraft.text.LiteralText;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.render.BufferBuilder;
@@ -32,7 +36,14 @@ import net.minecraft.util.shape.VoxelShape;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL11;
 
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Properties;
 import java.util.Iterator;
 
 public class Visuals implements ClientModInitializer {
@@ -47,11 +58,84 @@ public class Visuals implements ClientModInitializer {
         }
     }
 
-    // Переключатели меню
-    private static final String[] NAMES = {
-            "Кольцо цели", "Панель цели", "Частицы удара", "Круги прыжка", "Шляпа",
-            "Шлейф", "Огоньки", "Рамка блока", "Клавиши", "FPS и координаты"};
-    private final boolean[] on = {true, true, true, true, true, true, true, true, true, true};
+    public static class Opt {
+        final String id, name;
+        final int tab;
+        final float min, max, step;
+        public float val;
+        Opt(String id, String name, int tab, float val, float min, float max, float step) {
+            this.id = id; this.name = name; this.tab = tab; this.val = val;
+            this.min = min; this.max = max; this.step = step;
+        }
+        boolean toggle() { return step == 0; }
+    }
+
+    private static final String[] TABS = {"Бой", "Игрок", "Мир", "HUD", "Руки"};
+    private static final String[] THEMES = {"Неон", "Огонь", "Изумруд", "Радуга"};
+    public static final Map<String, Opt> OPTS = new LinkedHashMap<>();
+
+    private static void flag(String id, String name, int tab, boolean def) {
+        OPTS.put(id, new Opt(id, name, tab, def ? 1 : 0, 0, 1, 0));
+    }
+
+    private static void num(String id, String name, int tab, float def, float min, float max, float step) {
+        OPTS.put(id, new Opt(id, name, tab, def, min, max, step));
+    }
+
+    static {
+        flag("ring", "Кольцо цели", 0, true);
+        flag("targethud", "Панель цели", 0, true);
+        flag("hit", "Частицы удара", 0, true);
+        num("count", "Кол-во частиц", 0, 10, 2, 30, 2);
+        flag("cross", "Крутящийся прицел", 0, false);
+        flag("hat", "Шляпа", 1, true);
+        num("hatsize", "Размер шляпы", 1, 0.6f, 0.3f, 1.2f, 0.1f);
+        flag("trail", "Шлейф", 1, true);
+        flag("orbs", "Огоньки", 1, true);
+        flag("jump", "Круги прыжка", 1, true);
+        flag("block", "Рамка блока", 2, true);
+        flag("bright", "Полная яркость", 2, false);
+        num("time", "Время (0 выкл, 1 день, 2 закат, 3 ночь)", 2, 0, 0, 3, 1);
+        num("theme", "Цветовая тема", 2, 0, 0, 3, 1);
+        flag("info", "FPS и координаты", 3, true);
+        flag("keys", "Клавиши", 3, true);
+        flag("armor", "Броня", 3, true);
+        flag("potions", "Эффекты зелий", 3, true);
+        num("handx", "Рука: в стороны", 4, 0, -0.6f, 0.6f, 0.05f);
+        num("handy", "Рука: высота", 4, 0, -0.6f, 0.6f, 0.05f);
+        num("handz", "Рука: дальность", 4, 0, -0.8f, 0.4f, 0.05f);
+        num("handsize", "Размер предмета", 4, 1, 0.4f, 1.6f, 0.1f);
+    }
+
+    public static float get(String id) { return OPTS.get(id).val; }
+    private static boolean on(String id) { return get(id) > 0; }
+
+    private static Path file() { return FabricLoader.getInstance().getConfigDir().resolve("myvisuals.properties"); }
+
+    private static void load() {
+        Properties p = new Properties();
+        try (InputStream in = Files.newInputStream(file())) {
+            p.load(in);
+            for (Opt o : OPTS.values()) {
+                o.val = MathHelper.clamp(Float.parseFloat(p.getProperty(o.id, "" + o.val)), o.min, o.max);
+            }
+        } catch (Exception ignored) {
+            // первый запуск: настроек ещё нет
+        }
+    }
+
+    private static void save() {
+        Properties p = new Properties();
+        for (Opt o : OPTS.values()) p.setProperty(o.id, "" + o.val);
+        try (OutputStream out = Files.newOutputStream(file())) {
+            p.store(out, "My Visuals");
+        } catch (Exception ignored) {
+            // не удалось сохранить, игра продолжает работать
+        }
+    }
+
+    private double oldGamma = -1;
+    private int restoreSlot = -1;
     private boolean wasOnGround = true;
     private LivingEntity target;
     private long targetUntil;
@@ -74,6 +158,10 @@ public class Visuals implements ClientModInitializer {
         KeyBinding toggle = KeyBindingHelper.registerKeyBinding(
                 new KeyBinding("My Visuals меню", GLFW.GLFW_KEY_RIGHT_SHIFT, "My Visuals"));
 
+        load();
+        KeyBinding pearl = KeyBindingHelper.registerKeyBinding(
+                new KeyBinding("Бросить перл", GLFW.GLFW_KEY_V, "My Visuals"));
+
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
             while (toggle.wasPressed()) mc.openScreen(new Menu());
             if (mc.player == null) {
@@ -82,6 +170,35 @@ public class Visuals implements ClientModInitializer {
                 target = null;
                 return;
             }
+            // Возврат слота после перла
+            if (restoreSlot >= 0) {
+                mc.player.inventory.selectedSlot = restoreSlot;
+                restoreSlot = -1;
+            }
+            while (pearl.wasPressed()) {
+                if (mc.player.getItemCooldownManager().isCoolingDown(Items.ENDER_PEARL)) continue;
+                for (int i = 0; i < 9; i++) {
+                    if (mc.player.inventory.getStack(i).getItem() == Items.ENDER_PEARL) {
+                        if (restoreSlot < 0) restoreSlot = mc.player.inventory.selectedSlot;
+                        mc.player.inventory.selectedSlot = i;
+                        mc.interactionManager.interactItem(mc.player, mc.world, Hand.MAIN_HAND);
+                        break;
+                    }
+                }
+            }
+
+            if (on("bright")) {
+                if (oldGamma < 0) oldGamma = Math.min(mc.options.gamma, 1.0);
+                mc.options.gamma = 16;
+            } else if (oldGamma >= 0 || mc.options.gamma > 1) {
+                mc.options.gamma = oldGamma >= 0 ? oldGamma : 1;
+                oldGamma = -1;
+            }
+            if (on("time")) {
+                long[] times = {1000L, 12500L, 18000L};
+                mc.world.setTimeOfDay(times[(int) get("time") - 1]);
+            }
+
             boolean ground = mc.player.isOnGround();
             if (wasOnGround && !ground && mc.player.getVelocity().y > 0) {
                 jumps.add(new Jump(new Vec3d(mc.player.getX(), mc.player.getY() + 0.02, mc.player.getZ())));
@@ -103,7 +220,7 @@ public class Visuals implements ClientModInitializer {
             if (world.isClient && entity instanceof LivingEntity) {
                 target = (LivingEntity) entity;
                 targetUntil = System.currentTimeMillis() + 3000;
-                for (int i = 0; on[2] && i < 10; i++) {
+                for (int i = 0; on("hit") && i < (int) get("count"); i++) {
                     world.addParticle(i % 2 == 0 ? ParticleTypes.END_ROD : ParticleTypes.WITCH,
                             entity.getX(), entity.getY() + entity.getHeight() / 2, entity.getZ(),
                             (world.random.nextDouble() - 0.5) * 0.3,
@@ -118,9 +235,14 @@ public class Visuals implements ClientModInitializer {
         HudRenderCallback.EVENT.register(this::renderHud);
     }
 
-    // Переливающийся цвет от голубого к розовому
+    // Переливающийся цвет по выбранной теме
     private static int color(double offset) {
-        float t = (MathHelper.sin((float) (System.currentTimeMillis() % 100000 / 600.0 + offset)) + 1) / 2;
+        float time = (float) (System.currentTimeMillis() % 100000 / 600.0 + offset);
+        float t = (MathHelper.sin(time) + 1) / 2;
+        int theme = (int) get("theme");
+        if (theme == 1) return MathHelper.hsvToRgb(0.14f * t, 0.85f, 1f);
+        if (theme == 2) return MathHelper.hsvToRgb(0.33f + 0.15f * t, 0.75f, 1f);
+        if (theme == 3) return MathHelper.hsvToRgb((time / 6.2832f) % 1f, 0.7f, 1f);
         return MathHelper.hsvToRgb(0.52f + 0.38f * t, 0.65f, 1f);
     }
 
@@ -160,7 +282,7 @@ public class Visuals implements ClientModInitializer {
         RenderSystem.shadeModel(GL11.GL_SMOOTH);
 
         // Кольцо вокруг цели
-        if (on[0] && target != null && target.isAlive() && target.world == mc.world && time < targetUntil) {
+        if (on("ring") && target != null && target.isAlive() && target.world == mc.world && time < targetUntil) {
             double phase = time % 100000 / 400.0;
             double x = MathHelper.lerp((double) d, target.prevX, target.getX());
             double y = MathHelper.lerp((double) d, target.prevY, target.getY());
@@ -177,7 +299,7 @@ public class Visuals implements ClientModInitializer {
                 it.remove();
                 continue;
             }
-            if (!on[3]) continue;
+            if (!on("jump")) continue;
             double r = 0.3 + age * 1.3;
             buf.begin(GL11.GL_TRIANGLE_STRIP, VertexFormats.POSITION_COLOR);
             for (int i = 0; i <= SEG; i++) {
@@ -194,7 +316,7 @@ public class Visuals implements ClientModInitializer {
             double z = MathHelper.lerp((double) d, mc.player.prevZ, mc.player.getZ());
 
             // Шлейф за игроком
-            if (on[5] && trail.size() > 1) {
+            if (on("trail") && trail.size() > 1) {
                 buf.begin(GL11.GL_TRIANGLE_STRIP, VertexFormats.POSITION_COLOR);
                 int i = 0;
                 for (Vec3d p : trail) {
@@ -207,19 +329,19 @@ public class Visuals implements ClientModInitializer {
                 Tessellator.getInstance().draw();
             }
 
-            if (on[4]) {
+            if (on("hat")) {
                 // Конусная шляпа
                 double top = y + mc.player.getHeight() + 0.04;
                 buf.begin(GL11.GL_TRIANGLE_FAN, VertexFormats.POSITION_COLOR);
                 v(x, top + 0.3, z, color(0), 210);
                 for (int i = 0; i <= SEG; i++) {
-                    v(x + COS[i] * 0.6, top, z + SIN[i] * 0.6, color(Math.PI * 2 * i / SEG), 130);
+                    v(x + COS[i] * get("hatsize"), top, z + SIN[i] * get("hatsize"), color(Math.PI * 2 * i / SEG), 130);
                 }
                 Tessellator.getInstance().draw();
             }
 
             // Два огонька вокруг игрока
-            for (int k = 0; on[6] && k < 2; k++) {
+            for (int k = 0; on("orbs") && k < 2; k++) {
                 double a = time % 100000 / 500.0 + Math.PI * k;
                 ring(x + Math.cos(a) * 0.8, y + 1 + Math.sin(a * 2) * 0.25, z + Math.sin(a) * 0.8,
                         0.07, 0.12, 255);
@@ -228,7 +350,7 @@ public class Visuals implements ClientModInitializer {
 
         // Неоновая рамка блока под прицелом
         HitResult hit = mc.crosshairTarget;
-        if (on[7] && hit != null && hit.getType() == HitResult.Type.BLOCK) {
+        if (on("block") && hit != null && hit.getType() == HitResult.Type.BLOCK) {
             BlockPos pos = ((BlockHitResult) hit).getBlockPos();
             VoxelShape shape = mc.world.getBlockState(pos).getOutlineShape(mc.world, pos);
             if (!shape.isEmpty()) box(shape.getBoundingBox(), pos);
@@ -280,12 +402,12 @@ public class Visuals implements ClientModInitializer {
         MinecraftClient mc = MinecraftClient.getInstance();
         if (mc.player == null || mc.options.debugEnabled) return;
 
-        if (on[9]) {
+        if (on("info")) {
             panel(ms, 5, 5, mc.textRenderer.getWidth(info) + 10, 15, false);
             mc.textRenderer.drawWithShadow(ms, info, 10, 8, 0xFFFFFF);
         }
 
-        if (on[8]) {
+        if (on("keys")) {
             key(ms, mc.options.keyForward, "W", 25, 26, 18);
             key(ms, mc.options.keyLeft, "A", 5, 46, 18);
             key(ms, mc.options.keyBack, "S", 25, 46, 18);
@@ -293,8 +415,40 @@ public class Visuals implements ClientModInitializer {
             key(ms, mc.options.keyJump, "SPACE", 5, 66, 58);
         }
 
+        int sw = mc.getWindow().getScaledWidth();
+        int sh = mc.getWindow().getScaledHeight();
+        if (on("cross")) {
+            double a = System.currentTimeMillis() % 100000 / 300.0;
+            for (int i = 0; i < 4; i++) {
+                int x = sw / 2 + (int) Math.round(Math.cos(a + i * Math.PI / 2) * 7);
+                int y = sh / 2 + (int) Math.round(Math.sin(a + i * Math.PI / 2) * 7);
+                DrawableHelper.fill(ms, x - 1, y - 1, x + 1, y + 1, 0xFF000000 | color(i));
+            }
+        }
+        if (on("armor")) {
+            int x = sw / 2 + 70;
+            for (ItemStack stack : mc.player.getArmorItems()) {
+                if (!stack.isEmpty()) {
+                    mc.getItemRenderer().renderInGuiWithOverrides(stack, x, sh - 56);
+                    mc.getItemRenderer().renderGuiItemOverlay(mc.textRenderer, stack, x, sh - 56);
+                }
+                x -= 18;
+            }
+        }
+        if (on("potions")) {
+            int y = 90;
+            for (StatusEffectInstance e : mc.player.getStatusEffects()) {
+                int sec = e.getDuration() / 20;
+                String line = e.getEffectType().getName().getString() + " " + (e.getAmplifier() + 1)
+                        + "  " + sec / 60 + ":" + (sec % 60 < 10 ? "0" : "") + sec % 60;
+                panel(ms, 5, y, mc.textRenderer.getWidth(line) + 10, 15, false);
+                mc.textRenderer.drawWithShadow(ms, line, 10, y + 3, 0xFFFFFF);
+                y += 17;
+            }
+        }
+
         // Панель цели
-        if (on[1] && target != null && target.isAlive() && System.currentTimeMillis() < targetUntil) {
+        if (on("targethud") && target != null && target.isAlive() && System.currentTimeMillis() < targetUntil) {
             int x = mc.getWindow().getScaledWidth() / 2 + 12;
             int y = mc.getWindow().getScaledHeight() / 2 + 12;
             String name = target.getName().getString();
@@ -308,32 +462,80 @@ public class Visuals implements ClientModInitializer {
     }
 
     private class Menu extends Screen {
+        private int tab;
+
         Menu() {
             super(new LiteralText("My Visuals"));
         }
 
+        private int left() { return width / 2 - 160; }
+        private int top() { return height / 2 - 100; }
+
+        private String value(Opt o) {
+            if (o.id.equals("theme")) return THEMES[(int) o.val];
+            if (o.step >= 1) return "" + (int) o.val;
+            return "" + Math.round(o.val * 100) / 100f;
+        }
+
         @Override
-        protected void init() {
-            for (int i = 0; i < NAMES.length; i++) {
-                final int n = i;
-                addButton(new ButtonWidget(width / 2 - 154 + (i % 2) * 158, height / 2 - 60 + (i / 2) * 24,
-                        150, 20, label(n), button -> {
-                    on[n] = !on[n];
-                    button.setMessage(label(n));
-                }));
+        public void render(MatrixStack ms, int mx, int my, float delta) {
+            int x = left(), y = top();
+            renderBackground(ms);
+            fill(ms, x, y, x + 320, y + 200, 0xE8101018);
+            fill(ms, x, y, x + 320, y + 2, 0xFF000000 | color(0));
+            fill(ms, x, y + 2, x + 80, y + 200, 0x60000000);
+            textRenderer.drawWithShadow(ms, "My Visuals", x + 10, y + 10, color(0));
+            for (int i = 0; i < TABS.length; i++) {
+                int ty = y + 30 + i * 22;
+                if (i == tab) fill(ms, x + 4, ty, x + 76, ty + 18, 0x80000000 | color(i));
+                textRenderer.drawWithShadow(ms, TABS[i], x + 12, ty + 5, 0xFFFFFF);
+            }
+            int row = 0;
+            for (Opt o : OPTS.values()) {
+                if (o.tab != tab) continue;
+                int ry = y + 10 + row++ * 26;
+                boolean hover = mx >= x + 86 && mx < x + 314 && my >= ry && my < ry + 22;
+                fill(ms, x + 86, ry, x + 314, ry + 22, hover ? 0x40FFFFFF : 0x20FFFFFF);
+                String name = textRenderer.trimToWidth(o.name, o.toggle() ? 180 : 130);
+                textRenderer.drawWithShadow(ms, name, x + 92, ry + 7, 0xFFFFFF);
+                if (o.toggle()) {
+                    int knob = o.val > 0 ? x + 296 : x + 284;
+                    fill(ms, x + 282, ry + 6, x + 310, ry + 16, o.val > 0 ? 0xFF000000 | color(row) : 0xFF404048);
+                    fill(ms, knob, ry + 5, knob + 12, ry + 17, 0xFFFFFFFF);
+                } else {
+                    textRenderer.drawWithShadow(ms, "<", x + 232, ry + 7, color(row));
+                    String v = value(o);
+                    textRenderer.drawWithShadow(ms, v, x + 270 - textRenderer.getWidth(v) / 2f, ry + 7, 0xFFFFFF);
+                    textRenderer.drawWithShadow(ms, ">", x + 302, ry + 7, color(row));
+                }
             }
         }
 
-        private LiteralText label(int i) {
-            return new LiteralText(NAMES[i] + (on[i] ? ": §aВКЛ" : ": §cВЫКЛ"));
-        }
-
         @Override
-        public void render(MatrixStack ms, int mouseX, int mouseY, float delta) {
-            renderBackground(ms);
-            textRenderer.drawWithShadow(ms, "My Visuals",
-                    (width - textRenderer.getWidth("My Visuals")) / 2f, height / 2f - 80, color(0));
-            super.render(ms, mouseX, mouseY, delta);
+        public boolean mouseClicked(double mx, double my, int button) {
+            int x = left(), y = top();
+            for (int i = 0; i < TABS.length; i++) {
+                if (mx >= x + 4 && mx < x + 76 && my >= y + 30 + i * 22 && my < y + 48 + i * 22) {
+                    tab = i;
+                    return true;
+                }
+            }
+            int row = 0;
+            for (Opt o : OPTS.values()) {
+                if (o.tab != tab) continue;
+                int ry = y + 10 + row++ * 26;
+                if (mx < x + 86 || mx >= x + 314 || my < ry || my >= ry + 22) continue;
+                if (o.toggle()) {
+                    o.val = o.val > 0 ? 0 : 1;
+                } else {
+                    // клик слева от значения убавляет, справа прибавляет
+                    float next = o.val + (mx < x + 270 ? -o.step : o.step);
+                    o.val = MathHelper.clamp(Math.round(next * 100) / 100f, o.min, o.max);
+                }
+                save();
+                return true;
+            }
+            return false;
         }
 
         @Override
